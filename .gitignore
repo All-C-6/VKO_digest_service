@@ -9,6 +9,7 @@
 *.yaml
 .vscode/
 output/
+settings.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

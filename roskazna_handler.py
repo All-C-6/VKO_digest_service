@@ -171,13 +171,13 @@ def extract_news_item_data(
 
         if publication_date_string:
             # Парсим дату формата "Mon, 02 Feb 2026 13:05:17 +0300"
-            publication_datetime = parse_rss_date(publication_date_string)
+            publication_datetime = parse_rss_date(publication_date_string).replace(tzinfo=None)
 
             # Проверяем, что дата публикации позже или равна start_date
-            if publication_datetime.date() < start_date.date():
+            if publication_datetime < start_date:
                 return None
 
-            publication_date_only = publication_datetime.strftime('%Y-%m-%d')
+            publication_date_only = publication_datetime
         else:
             logger.warning("Новость без даты публикации, пропускаем")
             return None
@@ -191,9 +191,8 @@ def extract_news_item_data(
             print(e)
 
         news_item_data_dict = {
-            'id': news_link.split('/')[-1],
+            'id': news_link,
             'title': news_title,
-            'link': news_link,
             'desc': news_description,
             'pub_date': publication_date_only,
             'type': 'news'

@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import re
 from typing import Any, Dict, List
+import zoneinfo
 from telethon import TelegramClient
 from telethon.tl.types import (
     MessageEntityTextUrl,
@@ -9,7 +10,8 @@ from telethon.tl.types import (
     Message
 )
 
-from utils import drop_unwanted_symbols, setup_logging
+from llm_summarizer import create_tg_post_title
+from utils import drop_unwanted_symbols, setup_logging, strip_markdown
 
 URL_REGEX = re.compile(r'https?://[^\s<>"]+|www\.[^\s<>"]+')
 logger = setup_logging(log_file_path="logs/tg_handler.log", level="INFO")
@@ -56,15 +58,16 @@ async def get_channel_posts_by_dates(
     channel: str,
     start_date: datetime,
     end_date: datetime,
+    deepseek_settings: dict
 ) -> List[Dict[str, Any]]:
     """
     Возвращает список постов канала с полным текстом, параметрами
     и отдельным списком извлеченных ссылок.
     """
     if start_date.tzinfo is None:
-        start_date = start_date.replace(tzinfo=timezone.utc)
+        start_date = start_date.astimezone(zoneinfo.ZoneInfo("Europe/Moscow"))
     if end_date.tzinfo is None:
-        end_date = end_date.replace(tzinfo=timezone.utc)
+        end_date = end_date.astimezone(zoneinfo.ZoneInfo("Europe/Moscow"))
 
     posts = []
 
@@ -81,7 +84,7 @@ async def get_channel_posts_by_dates(
         post_data = {
             "id": message.id,
             "link": f"https://t.me/{channel}/{message.id}", 
-            "date": message.date.isoformat(),
+            "date": message.date,
             "text": message.text or "",  # Полный текст сообщения
             "views": message.views,
             "forwards": message.forwards,
@@ -90,9 +93,7 @@ async def get_channel_posts_by_dates(
             "media_type": type(message.media).__name__ if message.media else None,
             "attached_links": extract_links(message),  # Вложенный список ссылок
         }
-        posts.append(format_tg_post(post_data))
-
-
+        posts.append(format_tg_post(post_data, deepseek_settings))
 
     posts.reverse()
     return posts
@@ -108,15 +109,16 @@ def remove_markdown_links(text: str) -> str:
     return re.sub(pattern, r'\1', text)
 
 
-def format_tg_post(post: dict) -> dict:
+def format_tg_post(post: dict, deepseek_settings: dict) -> dict:
     """
     Форматирует объект поста в нужный вид.
 
     Args:
-       - post(dict): пост из telegram в оригинальном виде
+        post: пост из telegram в оригинальном виде
+        deepseek_settings: словарь с настройками генерации deepseek
 
     Returns:
-        post_dict: словарь с нужными ключами:
+        словарь с нужными ключами
             - id (str)
             - title (str)
             - desc (str)
@@ -125,24 +127,33 @@ def format_tg_post(post: dict) -> dict:
     """
     
     text = post['text']
-    formatted_text = remove_markdown_links(drop_unwanted_symbols(text))
-    formatted_date = datetime.fromisoformat(post["date"]).strftime("%Y-%m-%d")
-    title = ""
-    if "\n" in text:
-        title = text.split("\n")[0]
-    elif re.search(". [А-Я]", text):
-        title = re.split(". [А-Я]")[0]
-    
-    return {"id": post["link"],
-            "title": title,
+    formatted_text = strip_markdown(remove_markdown_links(drop_unwanted_symbols(text)))
+    formatted_date = post["date"].replace(tzinfo=None)
+
+    formatted_post = {"id": post["link"],
+            "title": "",
             "desc": formatted_text,
             "pub_date": formatted_date,
             "type": "news"}
+    
+    title = create_tg_post_title(formatted_post, deepseek_settings)
+    if not title:
+        if "\n" in text:
+            title = text.split("\n")[0]
+        elif re.search(". [А-Я]", text):
+            title = re.split(". [А-Я]")[0]
+        
+    formatted_post["title"] = title
+
+    return formatted_post
 
 
-
-
-def get_latest_tg_posts(start_date, end_date, tgc_username, api_id, api_hash) -> list[dict]:
+def get_latest_tg_posts(start_date: datetime, 
+                        end_date: datetime, 
+                        tgc_username: str, 
+                        api_id: str, 
+                        api_hash: str,
+                        deepseek_settings: dict) -> list[dict]:
     """
     Загрузка последних постов из канала, начиная со {start_date}
 
@@ -161,16 +172,17 @@ def get_latest_tg_posts(start_date, end_date, tgc_username, api_id, api_hash) ->
         client = TelegramClient("session_name", api_id, api_hash)
         client.start()
         # Запускаем корутину внутри loop клиента
-        posts = client.loop.run_until_complete(
-            get_channel_posts_by_dates(client, tgc_username, start_date, end_date)
-        )
-        logger.debug(f"Получено постов: {len(posts)} из канала {tgc_username}")
 
     except Exception as e:
         logger.error(f"Ошибка обращения к Telegram: {e}")
         return []
 
     else:
+        posts = client.loop.run_until_complete(
+        get_channel_posts_by_dates(client, tgc_username, start_date, end_date, deepseek_settings)
+        )
+        logger.debug(f"Получено постов: {len(posts)} из канала {tgc_username}")
+
         return posts
 
     finally:

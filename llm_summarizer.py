@@ -11,7 +11,7 @@ logger = getLogger(__name__)
 setup_logging(log_file_path="logs/llm_summarizer.log", level="INFO")
 
 
-def get_list_summary(string_with_data: str, prompt: str, deepseek_settings: dict) -> str:
+def get_list_summary(string_with_data: str, deepseek_settings: dict) -> str:
     """
     Отправляет запрос к DeepSeek API и возвращает саммари по переданным данным.
 
@@ -26,10 +26,6 @@ def get_list_summary(string_with_data: str, prompt: str, deepseek_settings: dict
     Returns:
         Текстовый ответ языковой модели.
 
-    Raises:
-        FileNotFoundError: Если файл настроек не найден.
-        KeyError: Если в файле настроек отсутствует секция 'deepseek'.
-        openai.APIError: При ошибке на стороне API.
     """
 
     deepseek_client = OpenAI(
@@ -42,7 +38,7 @@ def get_list_summary(string_with_data: str, prompt: str, deepseek_settings: dict
         "content": deepseek_settings["system_prompt"],
     }
 
-    user_message_content = f"{prompt}\n\nДанные:\n{string_with_data}"
+    user_message_content = f"{deepseek_settings["filtration_prompt"]}\n\nДанные:\n{string_with_data}"
     user_message = {
         "role": "user",
         "content": user_message_content,
@@ -123,7 +119,7 @@ def summarize_single_item(
     Args:
         news_item: Словарь с полями новости ('id', 'title', 'desc', 'type' и 'pub_date'.).
         custom_instruction: Дополнительные указания для модели (опционально).
-        settings_file_path: Путь к YAML-файлу с настройками (по умолчанию "settings.yaml").
+        deepseek_settings: настройки deepseek, необходимые для генерации.
 
     Returns:
         Саммари новости в виде связного текста длиной в один абзац.
@@ -139,24 +135,16 @@ def summarize_single_item(
         base_url=deepseek_settings["base_url"],
     )
 
-    system_prompt = (
-        "Ты — аналитик регуляторных рисков и финансового сектора. "
-        "Твоя задача — изложить суть переданного документа или новости "
-        "строго в один емкий абзац (3–5 предложений). "
-        "Отражай только факты, регуляторные последствия, сроки и требования. "
-        "Не используй вводные конструкции (например, «В данной новости...», «Сообщается, что...»), "
-        "списки, заголовки и переносы строк."
-    )
-
     # Собираем контекст конкретной новости
     news_title = news_item.get("title", "")
     news_content = news_item.get("desc", "")
     news_date = news_item.get("pub_date", "")
 
     user_content_parts = [
+        f"{deepseek_settings["summarization_prompt"]}\n",
         f"Заголовок: {news_title}",
         f"Дата публикации: {news_date}" if news_date else "",
-        f"Содержание/Пресс-релиз:\n{news_content}",
+        f"Содержание:\n{news_content}",
     ]
     if custom_instruction:
         user_content_parts.append(f"Дополнительное требование: {custom_instruction}")
@@ -166,7 +154,7 @@ def summarize_single_item(
     chat_completion_response = deepseek_client.chat.completions.create(
         model=deepseek_settings["model"],
         messages=[
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": deepseek_settings["system_prompt"]},
             {"role": "user", "content": user_message_content},
         ],
         temperature=deepseek_settings.get("temperature", 0.2),
@@ -174,4 +162,54 @@ def summarize_single_item(
     )
 
     summary = chat_completion_response.choices[0].message.content.strip()
+    
     return summary
+
+
+def create_tg_post_title(
+    news_item: dict[str],
+    deepseek_settings: dict
+) -> str:
+    """Генерирует заголовок для одной новости из Telegram.
+
+    Args:
+        news_item: Словарь с полями новости ('id', 'title', 'desc', 'type' и 'pub_date'.).
+        deepseek_settings: настройки deepseek, необходимые для генерации.
+
+    Returns:
+        Заголовок новости, отражающий ее суть.
+
+    Raises:
+        FileNotFoundError: Если файл настроек не найден.
+        KeyError: Если в настройках отсутствует секция 'deepseek'.
+        openai.APIError: При ошибке обращения к DeepSeek API.
+    """
+
+    deepseek_client = OpenAI(
+        api_key=deepseek_settings["api_key"],
+        base_url=deepseek_settings["base_url"],
+    )
+
+    # Собираем контекст конкретной новости
+    news_content = news_item.get("desc", "")
+    news_date = news_item.get("pub_date", "")
+
+    user_content_parts = f"""
+        {deepseek_settings["header_prompt"]}\n
+        Содержание:\n{news_content},
+        {"Дата публикации сообщения: " + news_date.strftime("%Y-%m-%d") if news_date else ""}
+    """
+
+    user_message_content = "\n\n".join(part for part in user_content_parts if part)
+
+    chat_completion_response = deepseek_client.chat.completions.create(
+        model=deepseek_settings["model"],
+        messages=[
+            {"role": "system", "content": deepseek_settings["system_prompt"]},
+            {"role": "user", "content": user_message_content},
+        ],
+        temperature=deepseek_settings.get("temperature", 0.2),
+        max_tokens=deepseek_settings.get("max_tokens", 300),
+    )
+
+    return chat_completion_response.choices[0].message.content.strip()

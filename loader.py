@@ -9,10 +9,6 @@ import os
 from pathlib import Path
 from datetime import datetime
 import requests
-import socket
-import subprocess
-import sys
-import time
 from pathlib import Path
 
 from formatter import create_digest_document
@@ -26,7 +22,8 @@ from tg_handler import get_channel_posts_by_dates, get_latest_tg_posts
 from utils import generate_and_bind_qr_files, get_elements_from_yaml, save_valid_sert, setup_logging, load_settings, convert_data_to_yaml, wait_for_port
 
 logger = setup_logging(log_file_path="logs/loader.log", level="INFO")
-settings = load_settings("settings.yaml")
+with open("settings.json", "r") as f:
+    settings = json.load(f)
 input_dir = settings["paths"]["input_dir"]
 output_dir = settings["paths"]["output_dir"]
 
@@ -54,47 +51,17 @@ def get_news_and_docs_by_timerange(start_date = datetime.today() - timedelta(day
     # только документы БР плохо обработаны
     cbr_docs = get_latest_cbr_docs(start_date)
 
-    if False:
-        # Находим исполняемый файл в том же виртуальном окружении, где запущен скрипт
-        bin_dir = Path(sys.executable).parent
-        server_bin = bin_dir / ("opendataloader-pdf-hybrid.exe" if sys.platform == "win32" else "opendataloader-pdf-hybrid")
 
-        cmd = [
-            str(server_bin),
-            "--port", "5002",
-            "--force-ocr",
-            "--ocr-lang", "ru,en",
-        ]
 
-        # Запускаем сервер как фоновый субпроцесс
-        server_proc = subprocess.Popen(cmd)
-
-        try:
-            # Ждем готовности порта (инициализация OCR-моделей может занять несколько секунд)
-            wait_for_port(5002, timeout=60.0)
-
-            # Выполняем конвертацию
-            for doc in cbr_docs:
-                pdf_text = get_pdf_summary(doc["id"]).replace("Ng", "№")
-                doc["desc"] = pdf_text
-
-            all_news_and_docs.extend(cbr_docs)
-        finally:
-            # Гарантированно останавливаем сервер при завершении или ошибке
-            server_proc.terminate()
-            try:
-                server_proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                server_proc.kill()
-
-    #all_news_and_docs.extend(cbr_docs)
-    #all_news_and_docs.extend(get_latest_kremlin_docs(start_date, end_date))
+    all_news_and_docs.extend(cbr_docs)
+    all_news_and_docs.extend(get_latest_kremlin_docs(start_date, end_date))
     all_news_and_docs.extend(get_latest_cbr_news(start_date))
     all_news_and_docs.extend(get_cbr_draft_docs(start_date))
-    all_news_and_docs.extend(get_latest_tg_posts(start_date, end_date, cb_username, tg_api_id, tg_api_hash))
-    all_news_and_docs.extend(get_latest_tg_posts(start_date, end_date, ach_username, tg_api_id, tg_api_hash))
+    all_news_and_docs.extend(get_latest_tg_posts(start_date, end_date, cb_username, tg_api_id, tg_api_hash, settings["deepseek"]))
+    all_news_and_docs.extend(get_latest_tg_posts(start_date, end_date, ach_username, tg_api_id, tg_api_hash, settings["deepseek"]))
     all_news_and_docs.extend(get_latest_roskazna_news(start_date, cert_path))
     all_news_and_docs.extend(get_latest_ach_docs(start_date))
+    all_news_and_docs.sort(key=lambda x: x["pub_date"])
 
     return all_news_and_docs
 
@@ -106,31 +73,6 @@ if __name__ == "__main__":
         os.makedirs(output_dir)
     qr_code_path = f"{output_dir}/qrs"
     deepseek_settings = settings["deepseek"]
-    prompt = """
-    Роль: Аналитик регуляторных рисков и макроэкономики банковского сектора.
-
-    Задача: Проведи фильтрацию входящего списка новостей и документов. Отбери ТОЛЬКО критически значимые события федерального/системного уровня, без дублей (оставлять поочередно разные источники для разнообразия).
-
-    Критерии отбора (ВКЛЮЧАТЬ):
-        1. Решения государтсвенных органов: ключевые решения ЦБ РФ/Минфина/правительства, напрямую влияющие на системно значимые кредитные организации (СЗКО).
-        2. Официальные прогнозы, обзоры и анализы банковской сферы и экономики, предложения и выступления/интервью государственных ведомств.
-        3. Топ-кадры: кадровые перестановки уровня руководства Банка России, Министерства экономического развития, Министерства финансов, Счетной Палаты.
-        4. Важные встречи, конференции и другие мероприятия государственных органов.
-        5. Изменения и анализ в области других услуг для клиентов банков (кредитование, жалобы, доступность услуг и т.д.).
-
-    Критерии отсечения (ИСКЛЮЧАТЬ):
-        - Неясные изменения с недостаточным количеством подробностей.
-        - Внутренние нормативы и правила государственных ведомств.
-        - Направленные не на системообразующие банки (микрофинансовые организации, НКО, малые банки, строительные холдинги и т.д.).
-        - Любые региональные, муниципальные и точечные отраслевые изменения (промышленность, ритейл и т.д., если они не связаны напрямую с банковской системой в целом).
-        - Кадровые изменения среднего звена или в региональных подразделениях.
-        - Аналитические прогнозы и мнения экспертов, опросы и информационный шум.
-
-    Формат вывода:
-        - Только список отобранных пунктов строго по шаблону: ID - заголовок новости/документа (при дублях поочередно оставлять для одной новости - только сайт, для другой - только tekegram канал и так далее)
-        - Если ни один документ не прошел фильтр, выведи: «Нет критически значимых изменений».
-        - Запрещены любые вводные слова, рассуждения, примечания и оговорки о потенциальной пользе.
-    """
     start = datetime.today() - timedelta(days=14)
     end = datetime.today()
 
@@ -139,7 +81,10 @@ if __name__ == "__main__":
     all_items = get_news_and_docs_by_timerange(start, end)
     logger.info(f"Загрузка завершена. Загружено {len(all_items)} новостей и документов.")
 
-    # конвертация данных в YAML
+    for item in all_items:
+        item["pub_date"] = item["pub_date"].strftime("%Y-%m-%d")
+    
+    # конвертация данных в JSON
     with open(f"{output_dir}/all_items.json", 'w') as f:
         json.dump(all_items, f, ensure_ascii=False, indent=4)
 
@@ -148,7 +93,6 @@ if __name__ == "__main__":
     logger.info("Идет получение сводного описания...")
     summary_result = get_list_summary(
         all_items_json_string,
-        prompt,
         deepseek_settings
     )
     logger.info("Получение сводного описания завершено.")

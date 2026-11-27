@@ -121,7 +121,7 @@ def get_latest_ach_docs(start_date: datetime) -> list[dict]:
                     "id": report_link,
                     "title": document_item.get("NAME"),
                     "desc": cleaned_desc_text,
-                    "pub_date": parsed_document_date.strftime("%Y-%m-%d"),
+                    "pub_date": parsed_document_date,
                     "type": "document"
                 }
                 processed_documents_list.append(document_details)

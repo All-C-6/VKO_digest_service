@@ -11,8 +11,14 @@ from lxml import html
 import logging
 from datetime import datetime
 import time
+import socket
+import subprocess
+import sys
+import time
+from torch import cuda
 
-from utils import setup_logging, drop_unwanted_symbols, extract_pdf_full_text_advanced
+from pdf_handler import get_pdf_summary
+from utils import setup_logging, drop_unwanted_symbols, extract_pdf_full_text_advanced, wait_for_port
 
 logger = logging.getLogger(__name__)
 setup_logging(log_file_path="logs/cbr_handler.log", level="INFO")
@@ -121,7 +127,6 @@ def get_latest_cbr_docs(start_date: datetime) -> list[dict[str, str]]:
     cbr_rss_url = "https://www.cbr.ru/rss/navr"
     resulting_documents_list = []
 
-    start_date = start_date.date()
     logger.info(f"Начинаем получение документов ЦБ РФ позднее {start_date}")
 
     try:
@@ -159,7 +164,7 @@ def get_latest_cbr_docs(start_date: datetime) -> list[dict[str, str]]:
                 parsed_publication_datetime = datetime.strptime(
                     publication_date_string, 
                     "%a, %d %b %Y %H:%M:%S %z"
-                ).replace(tzinfo=None).date()
+                ).replace(tzinfo=None)
 
                 # Проверяем, что документ опубликован позднее целевой даты
                 if parsed_publication_datetime > start_date:
@@ -167,7 +172,7 @@ def get_latest_cbr_docs(start_date: datetime) -> list[dict[str, str]]:
                         'id': document_link.text.strip(),
                         'title': document_title.text.strip(),
                         'desc': document_description.text.strip() if document_description is not None else '',
-                        'pub_date': parsed_publication_datetime.isoformat(),
+                        'pub_date': parsed_publication_datetime,
                         'type': 'document'
                     }
 
@@ -183,7 +188,40 @@ def get_latest_cbr_docs(start_date: datetime) -> list[dict[str, str]]:
                 logger.error(f"Ошибка обработки элемента RSS: {item_processing_error}")
                 continue
 
-        logger.info(f"Обработка завершена. Найдено {len(resulting_documents_list)} документов позднее {start_date.isoformat()}")
+        logger.info(f"Получение документов завершено. Найдено {len(resulting_documents_list)} документов позднее {start_date.isoformat()}")
+
+        if cuda.is_available():
+            # Находим исполняемый файл в том же виртуальном окружении, где запущен скрипт
+            bin_dir = Path(sys.executable).parent
+            server_bin = bin_dir / ("opendataloader-pdf-hybrid.exe" if sys.platform == "win32" else "opendataloader-pdf-hybrid")
+
+            cmd = [
+                str(server_bin),
+                "--port", "5002",
+                "--force-ocr",
+                "--ocr-lang", "ru,en",
+            ]
+
+            # Запускаем сервер как фоновый субпроцесс
+            server_proc = subprocess.Popen(cmd)
+
+            try:
+                # Ждем готовности порта (инициализация OCR-моделей может занять несколько секунд)
+                wait_for_port(5002, timeout=60.0)
+
+                # Выполняем конвертацию
+                for doc in resulting_documents_list:
+                    pdf_text = get_pdf_summary(doc["id"]).replace("Ng", "№")
+                    doc["desc"] = pdf_text
+
+            finally:
+                # Гарантированно останавливаем сервер при завершении или ошибке
+                server_proc.terminate()
+                try:
+                    server_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server_proc.kill()
+        
         return resulting_documents_list
 
     except requests.RequestException as network_error:
@@ -192,9 +230,7 @@ def get_latest_cbr_docs(start_date: datetime) -> list[dict[str, str]]:
     except ET.ParseError as xml_parsing_error:
         logger.error(f"Ошибка парсинга XML от ЦБ РФ: {xml_parsing_error}")
         return []
-    except Exception as unexpected_error:
-        logger.error(f"Неожиданная ошибка при получении документов ЦБ РФ: {unexpected_error}")
-        return []
+
 
 
 def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
@@ -255,6 +291,10 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
                 pdf_url = f"https://www.cbr.ru/Queries/XsltBlock/File/90538/{guid_element.text.split("_")[1]}/note"
             except (ValueError, TypeError) as url_err:
                 logger.error(f"Ошибка во время составления ссылки на PDF: {url_err}")
+                return draft_regulatory_acts_list
+            except Exception as e:
+                logger.error(f"Неожиданная ошибка при составлении ссылки на PDF: {e}")
+                return draft_regulatory_acts_list
             else:
                 doc_info = extract_pdf_full_text_advanced(pdf_url)
             
@@ -263,7 +303,7 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
                     'id': link_element.text,
                     'title': title_element.text if title_element is not None else None,
                     'desc': drop_unwanted_symbols(doc_info),
-                    'pub_date': pub_date.date().isoformat(),
+                    'pub_date': pub_date,
                     'type': 'document_draft'
                 }
 
@@ -284,11 +324,10 @@ def get_latest_cbr_news(start_date: datetime) -> list[dict[str, str]]:
     Загружает новости и события с сайта ЦБ РФ от текущей даты до start_date.
 
     Args:
-        start_date: Дата, до которой нужно загрузить новости (включительно)
+        start_date: дата, до которой нужно загрузить новости (включительно)
 
     Returns:
         Список словарей с ключами
-            
             - title 
             - id
             - desc
@@ -330,7 +369,7 @@ def get_latest_cbr_news(start_date: datetime) -> list[dict[str, str]]:
                 
                 
                 # Если дата новости старше start_date, прекращаем сбор
-                if publication_datetime.date() < start_date.date():
+                if publication_datetime < start_date:
                     should_continue_pagination = False
                     break
 
@@ -363,8 +402,8 @@ def get_latest_cbr_news(start_date: datetime) -> list[dict[str, str]]:
                 collected_news_list.append({
                     "id": article_link,
                     "title": drop_unwanted_symbols(news_item.get("name_doc", "")),
-                    "": info_string,
-                    "pub_date": publication_datetime.strftime("%Y-%m-%d"),
+                    "desc": info_string,
+                    "pub_date": publication_datetime,
                     "type": "news"
                 })
 

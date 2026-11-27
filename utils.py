@@ -15,6 +15,7 @@ import yaml
 from PIL import Image
 import socket
 import time
+import emoji
 
 
 def setup_logging(log_file_path: str = None, level="INFO", logger_name: str = None, log_to: list = ["file"]):
@@ -114,16 +115,74 @@ def load_settings(settings_file_path: str = "settings.yaml") -> dict:
 
 
 def drop_unwanted_symbols(text: str) -> str:
-    """Удаляет нежелательные символы из текста."""
+    """Удаляет нежелательные символы и все эмодзи из текста."""
     text = text.replace('\xa0', ' ')   # неразрывный пробел
     text = text.replace('\u200b', '')  # zero-width space
     text = text.replace('\u00ad', '')  # мягкий перенос
     text = text.replace('\r\n', '\n')
     text = text.replace('\r', '\n')
 
-    # Убираем множественные пробелы (но не переносы строк)
-    text = re.sub(r' {2,}', ' ', text)
+    # Удаляем все эмодзи (включая составные и модификаторы)
+    text = emoji.replace_emoji(text, replace='')
+
+    # Убираем escape-последовательности и множественные пробелы (после удаления эмодзи их могло стать больше)
     text = re.sub(r'\\U[A-Z0-9]+', ' ', text)
+    text = re.sub(r' {2,}', ' ', text)
+    
+    return text.strip()
+
+
+def strip_markdown(text: str) -> str:
+    """Удаляет синтаксис Markdown из переданной строки, оставляя чистый текст.
+
+    Функция последовательно очищает текст от блоков кода, строчного кода,
+    изображений, ссылок, заголовков, цитат, списков, горизонтальных линий
+    и форматирования текста (жирный, курсив, зачеркнутый).
+
+    Args:
+        text (str): Исходная строка, содержащая разметку Markdown.
+
+    Returns:
+        str: Очищенная строка без тегов и символов форматирования Markdown.
+
+    """
+    if not text:
+        return ""
+
+    # Удаляем многострочные блоки кода (```code```), оставляя содержимое
+    text = re.sub(r"```[\s\S]*?```", lambda m: m.group(0).strip("`").strip(), text)
+
+    # Удаляем строчный код (`code`), оставляя содержимое
+    text = re.sub(r"`([^`]+)`", r"\1", text)
+
+    # Удаляем изображения (![alt](url)), оставляя alt-текст
+    text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
+
+    # Удаляем ссылки ([text](url)), оставляя только текст ссылки
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+
+    # Удаляем заголовки (# Header)
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+
+    # Удаляем цитаты (> quote)
+    text = re.sub(r"^>\s?", "", text, flags=re.MULTILINE)
+
+    # Удаляем горизонтальные разделители (---, ***, ___)
+    text = re.sub(r"^[-*_]{3,}\s*$", "", text, flags=re.MULTILINE)
+
+    # Удаляем маркеры маркированных и нумерованных списков
+    text = re.sub(r"^\s*[-*+]\s+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*\d+\.\s+", "", text, flags=re.MULTILINE)
+
+    # Удаляем жирный шрифт и курсив (***text***, **text**, *text*, ___text___, __text__, _text_)
+    text = re.sub(r"(\*{1,3}|_{1,3})(.*?)\1", r"\2", text)
+
+    # Удаляем зачеркнутый текст (~~text~~)
+    text = re.sub(r"~~(.*?)~~", r"\1", text)
+
+    # Убираем лишние пустые строки, оставшиеся после удаления разделителей
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
     return text.strip()
 
 
@@ -302,14 +361,14 @@ def generate_and_bind_qr_files(items: list[dict], output_dir: str = "output/qrs"
     qr_dir.mkdir(parents=True, exist_ok=True)
 
     for item in items:
-        item_id = item.get("id")
+        item_id = str(item.get("id"))
         
         if not item_id or not item_id:
             continue
 
-        if item_id.startwith("http://") or item_id.startswith("https://"):
+        if item_id.startswith("http://") or item_id.startswith("https://"):
             item_id = item_id[item_id.find("://") + 3:]  # Убираем протокол из ID, если он есть
-        file_path = qr_dir / f"{item_id}.png"
+        file_path = qr_dir / f"{item_id.replace(" ", "_").replace("/", "_").replace("\\", "_")}.png"
         
         # Генерируем напрямую в файл (segno умеет писать сразу в путь)
         qr = segno.make(item_id, error="H")

@@ -467,7 +467,7 @@ def parse_single_document_entry(document_entry, kremlin_base_url: str) -> Option
     # Поиск даты публикации
     time_element = link_element.find('time')
     document_date = drop_unwanted_symbols(time_element.get_text(strip=True)) if time_element else ""
-    document_datetime = datetime.strptime(time_element.get('datetime'), "%Y-%m-%d").date().strftime("%Y-%m-%d") if time_element else ""
+    document_datetime = datetime.strptime(time_element.get('datetime'), "%Y-%m-%d")
 
     clean_document_title = drop_unwanted_symbols(document_title.replace(document_date, '').strip()) if document_title else ""
 
