@@ -45,15 +45,8 @@ def get_news_and_docs_by_timerange(start_date = datetime.today() - timedelta(day
         logger.warning(f"Не совпал SSL сертификат для roskazna.gov.ru: {ssl_error}")
         save_valid_sert(cert_path)
 
-    # все функции возвращают данные в едином виде
     all_news_and_docs = []
 
-    # только документы БР плохо обработаны
-    cbr_docs = get_latest_cbr_docs(start_date)
-
-
-
-    all_news_and_docs.extend(cbr_docs)
     all_news_and_docs.extend(get_latest_kremlin_docs(start_date, end_date))
     all_news_and_docs.extend(get_latest_cbr_news(start_date))
     all_news_and_docs.extend(get_cbr_draft_docs(start_date))
@@ -73,7 +66,7 @@ if __name__ == "__main__":
         os.makedirs(output_dir)
     qr_code_path = f"{output_dir}/qrs"
     deepseek_settings = settings["deepseek"]
-    start = datetime.today() - timedelta(days=14)
+    start = datetime.today() - timedelta(days=6)
     end = datetime.today()
 
     # загрузка данных
@@ -130,4 +123,3 @@ if __name__ == "__main__":
     logger.info(f"Создано {len(filtered_items)} QR-кодов.")
 
     create_digest_document(filtered_items, f"{output_dir}/дайджест_новостей_ВКО_{datetime.today().strftime('%Y-%m-%d')}.docx")
-

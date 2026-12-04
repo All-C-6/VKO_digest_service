@@ -256,6 +256,7 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
     rss_feed_url = "https://www.cbr.ru/rss/project"
 
     try:
+        logger.info(f"Отправка запроса на получение проектов НД БР на адрес: {rss_feed_url}")
         # Получаем XML данные
         response = requests.get(rss_feed_url, timeout=10)
         response.raise_for_status()
@@ -272,6 +273,7 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
         # Находим все элементы item и заполняем массив словарей
         items = root.findall('.//item')
         draft_regulatory_acts_list = []
+        logger.info(f"Найдено {len(items)} проектов НД БР")
         for item in items:
             pub_date = datetime.strptime(
                     item.find('pubDate').text, 
@@ -281,7 +283,7 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
             # так как документы идут от более молодых к старым, первый слишком старый будет означать,
             # что и другие нам не интересны
             if pub_date <= start_date:
-                break
+                continue
                 
             title_element = item.find('title')
             link_element = item.find('link')
@@ -291,13 +293,13 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
                 pdf_url = f"https://www.cbr.ru/Queries/XsltBlock/File/90538/{guid_element.text.split("_")[1]}/note"
             except (ValueError, TypeError) as url_err:
                 logger.error(f"Ошибка во время составления ссылки на PDF: {url_err}")
-                return draft_regulatory_acts_list
+
             except Exception as e:
                 logger.error(f"Неожиданная ошибка при составлении ссылки на PDF: {e}")
-                return draft_regulatory_acts_list
+
             else:
                 doc_info = extract_pdf_full_text_advanced(pdf_url)
-            
+
             if link_element is not None:
                 draft_regulatory_act_info = {
                     'id': link_element.text,
@@ -309,6 +311,7 @@ def get_cbr_draft_docs(start_date: datetime) -> list[dict]:
 
                 draft_regulatory_acts_list.append(draft_regulatory_act_info)
 
+        logger.info(f"Обработанно {len(draft_regulatory_acts_list)} проектов НД БР")
         return draft_regulatory_acts_list
 
     except requests.RequestException as request_error:
